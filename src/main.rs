@@ -1,16 +1,13 @@
 use clap::Parser;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::{io, process::ExitCode, time::Duration};
 use tokio::{
     net::{TcpListener, UdpSocket},
-    sync::{mpsc, oneshot},
+    sync::mpsc,
 };
 
 use crate::{
-    dh::p2p_handshake,
-    process::{dh_reader, dh_writer, process_reader, process_writer},
+    dh::{p2p_handshake, MAIN_SERVER},
+    process::{handle_client, run_tunnel, Clients, CONNECT_TIMEOUT},
     ptcp::PTCPEvent,
 };
 
@@ -22,8 +19,15 @@ mod ptcp;
 #[command(about = "A PoC implementation of TCP tunneling over Dahua P2P protocol.", long_about = None)]
 struct Cli {
     /// Bind address, port and remote port. Default: 127.0.0.1:1554:554
-    #[arg(short, long, value_name = "[bind_address:]port:remote_port")]
-    port: Option<String>,
+    #[arg(
+        short,
+        long,
+        value_name = "[bind_address:]port:remote_port",
+        value_parser = parse_forward,
+        default_value = "127.0.0.1:1554:554",
+        hide_default_value = true
+    )]
+    port: Forward,
     /// Relay mode (experimental)
     #[arg(short, long)]
     relay: bool,
@@ -31,71 +35,68 @@ struct Cli {
     serial: String,
 }
 
-#[tokio::main]
-async fn main() {
-    let args = Cli::parse();
+#[derive(Clone, Debug, PartialEq)]
+struct Forward {
+    bind_address: String,
+    bind_port: u16,
+    remote_port: u16,
+}
 
-    let serial = args.serial;
-    let port = args.port.unwrap_or("127.0.0.1:1554:554".to_string());
-
-    let parts: Vec<&str> = port.split(':').collect();
-    let (bind_address, bind_port, remote_port): (&str, u16, u16) = match parts.len() {
-        2 => (
-            "127.0.0.1",
-            parts[0].parse().unwrap(),
-            parts[1].parse().unwrap(),
-        ),
-        3 => (
-            parts[0],
-            parts[1].parse().unwrap(),
-            parts[2].parse().unwrap(),
-        ),
-        _ => panic!("Invalid port specification"),
+fn parse_forward(spec: &str) -> Result<Forward, String> {
+    let port = |s: Option<&str>| {
+        s.and_then(|s| s.parse::<u16>().ok())
+            .ok_or("expected [bind_address:]port:remote_port")
     };
 
+    // from the right, as an IPv6 bind address has colons of its own
+    let mut parts = spec.rsplitn(3, ':');
+    let remote_port = port(parts.next())?;
+    let bind_port = port(parts.next())?;
+
+    Ok(Forward {
+        bind_address: parts.next().unwrap_or("127.0.0.1").to_string(),
+        bind_port,
+        remote_port,
+    })
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let args = Cli::parse();
+
+    match run(args).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(args: Cli) -> io::Result<()> {
+    let Forward {
+        bind_address,
+        bind_port,
+        remote_port,
+    } = args.port;
+
     // Bind the listener to the address
-    let listener = TcpListener::bind(format!("{}:{}", bind_address, bind_port))
+    let address = format!("{}:{}", bind_address, bind_port);
+    let listener = TcpListener::bind(&address)
         .await
-        .unwrap();
+        .map_err(|e| io::Error::new(e.kind(), format!("Cannot listen on {}: {}", address, e)))?;
 
-    let socket = UdpSocket::bind("0.0.0.0:0").await.unwrap();
+    let socket = UdpSocket::bind("0.0.0.0:0").await?;
 
-    let (socket, session) = p2p_handshake(socket, serial, args.relay).await;
-
-    let (dh_tx, dh_rx) = mpsc::channel::<PTCPEvent>(128);
-    let session = Arc::new(Mutex::new(session));
-
-    let channels = Arc::new(Mutex::new(HashMap::<u32, mpsc::Sender<Vec<u8>>>::new()));
-    let conn_channels = Arc::new(Mutex::new(HashMap::<u32, oneshot::Sender<bool>>::new()));
+    let (socket, session) = p2p_handshake(socket, MAIN_SERVER, args.serial, args.relay).await?;
 
     println!("PTCP session established");
 
-    /*
-     * Clone the handles
-     */
+    let (dh_tx, dh_rx) = mpsc::channel::<PTCPEvent>(128);
+    let clients = Clients::default();
 
-    let reader = Arc::new(socket);
-    let writer = reader.clone();
-
-    let session2 = session.clone();
-    let channels2 = channels.clone();
-    let conn_channels2 = conn_channels.clone();
-
-    let hb_tx = dh_tx.clone();
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
-            hb_tx.send(PTCPEvent::Heartbeat).await.unwrap();
-        }
-    });
-
-    tokio::spawn(async move {
-        dh_writer(session, writer, dh_rx, remote_port.into()).await;
-    });
-
-    tokio::spawn(async move {
-        dh_reader(session2, reader, channels, conn_channels).await;
-    });
+    let tunnel = run_tunnel(session, socket, dh_rx, clients.clone(), remote_port.into());
+    tokio::pin!(tunnel);
 
     println!("Ready to connect!");
     if remote_port == 554 {
@@ -110,32 +111,50 @@ async fn main() {
     }
 
     loop {
-        // The second item contains the IP and port of the new connection.
-        let (client, addr) = listener.accept().await.unwrap();
-        println!("Accepted connection from {}", addr);
+        tokio::select! {
+            error = &mut tunnel => return Err(error),
+            client = listener.accept() => match client {
+                Ok((client, addr)) => {
+                    println!("Accepted connection from {}", addr);
+                    tokio::spawn(handle_client(
+                        client,
+                        clients.clone(),
+                        dh_tx.clone(),
+                        CONNECT_TIMEOUT,
+                    ));
+                }
+                Err(e) => {
+                    // e.g. too many open files, which may well pass
+                    println!("Cannot accept connection: {}", e);
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            },
+        }
+    }
+}
 
-        // Create a channel for the client
-        let (tx, rx) = mpsc::channel::<Vec<u8>>(128);
-        let (conn_tx, conn_rx) = oneshot::channel::<bool>();
-        let dh_tx = dh_tx.clone();
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        let realm_id = rand::random::<u32>();
+    #[test]
+    fn port_specification_is_parsed() {
+        let forward = |a: &str, b, r| {
+            Ok(Forward {
+                bind_address: a.to_string(),
+                bind_port: b,
+                remote_port: r,
+            })
+        };
+        assert_eq!(parse_forward("8554:554"), forward("127.0.0.1", 8554, 554));
+        assert_eq!(parse_forward("0.0.0.0:80:81"), forward("0.0.0.0", 80, 81));
+        assert_eq!(parse_forward("[::1]:80:81"), forward("[::1]", 80, 81));
+    }
 
-        // Store the channel in the map
-        channels2.lock().unwrap().insert(realm_id, tx);
-        conn_channels2.lock().unwrap().insert(realm_id, conn_tx);
-
-        dh_tx.send(PTCPEvent::Connect(realm_id)).await.unwrap();
-        conn_rx.await.unwrap();
-
-        let (reader, writer) = client.into_split();
-
-        tokio::spawn(async move {
-            process_reader(reader, realm_id, dh_tx).await;
-        });
-
-        tokio::spawn(async move {
-            process_writer(writer, rx).await;
-        });
+    #[test]
+    fn invalid_port_specification_is_an_error() {
+        for spec in ["", "554", "a:b", "1:99999"] {
+            assert!(parse_forward(spec).is_err(), "{:?}", spec);
+        }
     }
 }
