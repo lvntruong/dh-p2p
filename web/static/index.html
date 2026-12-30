@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1b2a3c">
+  <title>Camera</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main id="gate" class="gate" hidden>
+    <form id="gate-form" class="panel">
+      <h1 id="gate-title"></h1>
+      <p id="gate-text"></p>
+      <label>Mật khẩu
+        <input name="password" type="password" required>
+      </label>
+      <p class="error" role="alert" hidden></p>
+      <button class="primary" id="gate-submit"></button>
+    </form>
+  </main>
+
+  <div id="app" hidden>
+    <header class="bar">
+      <h1><img src="/icon.svg" alt="" width="24" height="24">Camera</h1>
+      <p id="summary" role="status"></p>
+      <button id="open-devices">Thiết bị</button>
+      <button id="open-add" class="primary">Thêm thiết bị</button>
+    </header>
+
+    <main>
+      <div id="wall" class="wall"></div>
+      <section id="empty" class="empty" hidden>
+        <h2 id="empty-title"></h2>
+        <p id="empty-text"></p>
+        <button id="empty-add" class="primary">Thêm thiết bị</button>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="device-dialog" class="panel" aria-labelledby="device-title">
+    <form id="device-form">
+      <h2 id="device-title"></h2>
+      <label>Số serial
+        <input name="serial" required minlength="8" maxlength="32" autocomplete="off"
+               autocapitalize="characters" spellcheck="false">
+        <small>In trên tem của camera hoặc đầu ghi, thường là 15 ký tự.</small>
+      </label>
+      <div class="pair">
+        <label>Tài khoản
+          <input name="username" required autocomplete="off" autocapitalize="none" spellcheck="false">
+        </label>
+        <label>Mật khẩu
+          <input name="password" type="password" autocomplete="new-password">
+        </label>
+      </div>
+      <label>Tên gọi
+        <input name="name" maxlength="60" placeholder="Ví dụ: Nhà, Cửa hàng">
+      </label>
+      <label class="check">
+        <input name="relay" type="checkbox">
+        <span>Kết nối qua máy chủ trung gian
+          <small>Nên bật. Nếu tắt, web sẽ nối thẳng tới thiết bị, nhưng nhiều mạng không cho phép.</small>
+        </span>
+      </label>
+      <p class="error" role="alert" hidden></p>
+      <div class="actions">
+        <button type="button" data-close>Hủy</button>
+        <button class="primary" id="device-submit"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="devices" class="drawer" aria-labelledby="devices-title">
+    <header>
+      <h2 id="devices-title">Thiết bị</h2>
+      <button data-close>Đóng</button>
+    </header>
+    <div id="device-list"></div>
+    <footer><button id="logout">Đăng xuất</button></footer>
+  </dialog>
+
+  <template id="tile">
+    <article class="tile">
+      <button class="open"></button>
+      <p class="state"></p>
+      <div class="caption">
+        <span class="name"></span>
+        <span class="controls">
+          <button data-do="quality"></button>
+          <button data-do="sound"></button>
+          <button data-do="fullscreen">Toàn màn hình</button>
+          <button data-do="close">Thu nhỏ</button>
+        </span>
+      </div>
+    </article>
+  </template>
+
+  <template id="device">
+    <section class="device">
+      <h3></h3>
+      <p class="status"></p>
+      <progress hidden></progress>
+      <ul></ul>
+      <form class="add-channel">
+        <label>Thêm kênh số <input name="number" type="number" min="1" max="256" required></label>
+        <button>Thêm</button>
+      </form>
+      <div class="actions">
+        <button data-do="scan">Tìm lại kênh</button>
+        <button data-do="edit">Sửa</button>
+        <button data-do="delete" class="danger">Xóa thiết bị</button>
+      </div>
+    </section>
+  </template>
+</body>
+</html>

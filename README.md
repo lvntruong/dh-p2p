@@ -13,12 +13,33 @@ In my specific scenario, I have a KBVision CCTV system. Although I can access th
 - Rust implementation:
   - `src/*.rs` - Rust source files
   - `Cargo.toml` - Rust dependencies
+- Web viewer:
+  - `web/` - Web application (Rust) and its pages
+  - `Dockerfile`, `compose.yaml` - Everything in one container
 - Python implementation:
   - `main.py` - Main script
   - `helpers.py` - Helper functions
   - `requirements.txt` - Python dependencies
 - Others:
   - `dh-p2p.lua` - Wireshark dissector for Dahua P2P protocol
+
+## Web viewer
+
+Watch the cameras in a browser. All it takes is Docker:
+
+```bash
+docker compose up -d --build
+```
+
+Open <http://localhost:8080>, choose a password for the page, then add a device with its serial number, username and password. The channels that have a picture are found automatically; channels can also be added, renamed and removed by hand.
+
+- Devices are stored in an SQLite database in the `data` volume. Their passwords are encrypted with a key that is kept in the separate `secret` volume. Without that key the passwords cannot be recovered, so back up both.
+- The page is only reachable from the same computer. To open it to a network, change `ports` in `compose.yaml` and put an HTTPS proxy in front of it, as the page itself only speaks HTTP.
+- H.265 is played as is where the browser supports it, and converted to H.264 otherwise, which takes a lot more CPU.
+- After a rejected login, a device is not tried again until its settings are changed, as devices lock the account after a few attempts.
+- Devices that require authentication when creating the P2P channel, and Amcrest devices, are not supported yet.
+
+Each device gets its own `dh-p2p` process, and [go2rtc](https://github.com/AlexxIT/go2rtc) converts its RTSP streams for the browser. Neither is reachable from outside the container.
 
 ## Rust implementation
 
@@ -37,9 +58,20 @@ Arguments:
 Options:
   -p, --port <[bind_address:]port:remote_port>
           Bind address, port and remote port. Default: 127.0.0.1:1554:554
+  -r, --relay
+          Relay mode (experimental)
   -h, --help
           Print help
 ```
+
+The RTSP URL has to include the local port, which is 1554 by default:
+
+```bash
+cargo run --release -- [CAMERA_SERIAL]
+ffplay -rtsp_transport tcp -i "rtsp://[username]:[password]@127.0.0.1:1554/cam/realmonitor?channel=1&subtype=0"
+```
+
+The program exits with an error if the handshake fails, or once the device has been silent for 60 seconds.
 
 ## Python implementation
 
@@ -241,7 +273,7 @@ The PTCP packet header is a fixed 24-byte structure, as outlined below:
 ```
 
 - `magic`: A constant value, `PTCP`.
-- `sent` and `recv`: Track the number of bytes sent and received, respectively.
+- `sent` and `recv`: Track the number of body bytes sent and received, respectively. They work like TCP sequence and acknowledgment numbers: one stream shared by all realms, starting with the 4 bytes of the SYN. Empty bodies take up no space.
 - `pid`: The Packet ID.
 - `lmid`: The Local ID.
 - `rmid`: The Local ID of previously received packet.
@@ -296,3 +328,4 @@ This project has been inspired and influenced by the following projects and peop
 - [@p2p-sys](https://github.com/p2p-sys): The idea of inverting the STUN protocol, and finding the salt in the `/info/device` response in #13.
 - [@mlebdd](https://github.com/mlebdd): Identified the `<Info>` payload as AES-OFB in #13.
 - [@tguless](https://github.com/tguless): Supplied the Amcrest cloud endpoints and a test device in #17.
+- [AlexxIT/go2rtc](https://github.com/AlexxIT/go2rtc): Streaming server of the web viewer, and its player `web/static/video-rtc.js` (MIT).

@@ -1,0 +1,24 @@
+[package]
+name = "dh-p2p-web"
+version = "0.1.0"
+edition = "2021"
+
+# Built on its own, so the command line tool does not pull in these dependencies
+[workspace]
+
+[dependencies]
+aes-gcm = "0.10"
+argon2 = "0.5"
+axum = "0.8"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+md-5 = "0.10"
+rand = "0.8"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

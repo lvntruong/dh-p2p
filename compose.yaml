@@ -1,0 +1,24 @@
+services:
+  web:
+    build: .
+    restart: unless-stopped
+    ports:
+      # Only reachable from this computer. Put an HTTPS proxy in front of it
+      # before opening it to a network.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - data:/data
+      # The key that encrypts the camera passwords in the database
+      - secret:/secret
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8080/api/state"]
+      interval: 30s
+      timeout: 5s
+
+volumes:
+  data:
+  secret:
