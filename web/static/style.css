@@ -72,8 +72,10 @@ form.panel, .panel form { display: grid; gap: 1.1rem; }
   max-width: calc((100dvh - var(--bar-height)) * 16 / 9 * var(--cols) / var(--rows));
 }
 .tile { position: relative; aspect-ratio: 16 / 9; overflow: hidden; background: #000; }
-.tile camera-view { position: absolute; inset: 0; }
-.tile video { object-fit: contain; }
+.tile camera-view { position: absolute; inset: 0; container-type: size; display: grid; place-content: center; }
+/* as large as fits, stretched to the ratio set by app.js */
+.tile video { --ratio: calc(16 / 9); width: min(100cqw, 100cqh * var(--ratio)); aspect-ratio: var(--ratio);
+  object-fit: fill; }
 .tile .open {
   position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; min-height: 0; border: 0;
   border-radius: 0; background: none; cursor: zoom-in;
@@ -84,25 +86,42 @@ form.panel, .panel form { display: grid; gap: 1.1rem; }
   text-align: center; color: var(--soft); background: #0c1520;
 }
 .tile .state:empty { display: none; }
+/* at the top: cameras write their own name at the bottom left */
 .caption {
-  position: absolute; inset: auto 0 0; z-index: 2; display: flex; align-items: end; gap: .5rem;
-  padding: 1.75rem .75rem .5rem; background: linear-gradient(transparent, #000b);
+  position: absolute; inset: 0 0 auto; z-index: 2; display: flex; align-items: end; gap: .5rem;
+  padding: .4rem .75rem 1.25rem; background: radial-gradient(10rem 3.15rem at 0 0, #000c 30%, transparent);
   pointer-events: none;
+}
+.tile.focused .caption {
+  inset: auto 0 0; padding: 1.75rem .75rem .5rem; background: linear-gradient(transparent, #000b);
 }
 .caption .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-weight: 500; text-shadow: 0 1px 3px #000; }
+.replay { flex: 1 0 100%; display: grid; grid-template-columns: auto auto 1fr; gap: .5rem 1rem;
+  align-items: center; pointer-events: auto; }
+.replay label { display: flex; align-items: center; gap: .5rem; text-shadow: 0 1px 3px #000; }
+.replay label input { width: auto; min-height: 2.5rem; background: #0009; border-color: #ffffff55; }
+.seek { display: flex; gap: .4rem; justify-content: flex-end; }
+.seek button { border-color: #ffffff55; background: #0009; }
+.timeline { grid-column: 1 / -1; }
+.timeline input { display: block; width: 100%; min-height: 1.75rem; padding: 0; margin: 0; border: 0;
+  background: none; accent-color: var(--lamp); cursor: pointer; }
+.hours { display: flex; justify-content: space-between; font-size: .85rem; color: var(--soft);
+  text-shadow: 0 1px 3px #000; }
+.tile.replaying .caption { flex-wrap: wrap; align-content: start; height: 10.25rem; padding-top: .75rem;
+  background: var(--bar); }
+.tile.replaying camera-view, .tile.replaying .state { bottom: 10.25rem; }
+
 .controls { display: none; gap: .4rem; pointer-events: auto; }
 .controls button { border-color: #ffffff55; background: #0009; }
 .controls button[aria-pressed=true] { border-color: var(--lamp); color: var(--lamp); }
 
 /* One channel opened, the others in a strip beside it */
-.wall.has-focus { max-width: none; grid-template-columns: minmax(0, 1fr) 14rem; align-items: start; }
-.wall.has-focus .tile { grid-column: 2; }
+.wall.has-focus { max-width: none; grid-template-columns: 14rem; justify-content: end; }
 .wall.has-focus .tile.focused {
-  grid-column: 1; grid-row: 1 / span var(--others); position: sticky; top: calc(var(--bar-height) + 3px);
-  aspect-ratio: auto; height: calc(100dvh - var(--bar-height) - 6px);
+  position: fixed; inset: calc(var(--bar-height) + 3px) calc(14rem + 6px) 3px 3px; aspect-ratio: auto;
 }
-.wall.has-focus.alone { grid-template-columns: 1fr; }
+.wall.has-focus.alone .tile.focused { right: 3px; }
 .tile.focused .open { cursor: zoom-out; }
 .tile.focused .controls { display: flex; }
 
@@ -135,10 +154,9 @@ dialog::backdrop { background: #0a1119b3; }
 
 @media (max-width: 45rem) {
   .wall { max-width: none; grid-template-columns: 1fr; }
-  .wall.has-focus { grid-template-columns: 1fr 1fr; }
-  .wall.has-focus .tile { grid-column: auto; }
+  .wall.has-focus { grid-template-columns: 1fr 1fr; justify-content: normal; }
   .wall.has-focus .tile.focused {
-    grid-column: 1 / -1; grid-row: 1; height: auto; aspect-ratio: 16 / 9; z-index: 1;
+    grid-column: 1 / -1; grid-row: 1; position: relative; inset: auto; aspect-ratio: 16 / 9; z-index: 1;
     overflow: visible; margin-bottom: 3.5rem;
   }
   .tile.focused .caption { top: 100%; bottom: auto; padding: .5rem; background: var(--bar); height: 3.5rem;
@@ -146,6 +164,13 @@ dialog::backdrop { background: #0a1119b3; }
   .tile.focused .name { display: none; }
   .tile.focused .controls { flex: 1; }
   .tile.focused .controls button { flex: 1; padding: 0 .4rem; font-size: .9rem; }
+  .wall.has-focus .tile.replaying { margin-bottom: 13.5rem; }
+  .tile.replaying .caption { height: 13.5rem; padding-top: .5rem; }
+  .tile.replaying camera-view, .tile.replaying .state { bottom: 0; }
+  .replay { grid-template-columns: 1fr 1fr; gap: .6rem; }
+  .replay label input { width: 100%; min-width: 0; }
+  .seek { grid-column: 1 / -1; }
+  .seek button { flex: 1; padding: 0 .4rem; font-size: .9rem; }
   #summary { visibility: hidden; }
   .pair { grid-template-columns: 1fr; }
 }

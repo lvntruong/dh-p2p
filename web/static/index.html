@@ -87,8 +87,24 @@
       <button class="open"></button>
       <p class="state"></p>
       <div class="caption">
+        <div class="replay" hidden>
+          <label class="day">Ngày <input name="date" type="date" required></label>
+          <label class="time">Giờ <input name="time" type="time" step="1" required></label>
+          <div class="seek">
+            <button data-do="back">Lùi 30 giây</button>
+            <button data-do="pause"></button>
+            <button data-do="forward">Tới 30 giây</button>
+          </div>
+          <div class="timeline">
+            <input name="position" type="range" min="0" max="86399" aria-label="Thời điểm trong ngày">
+            <div class="hours" aria-hidden="true">
+              <span>0h</span><span>6h</span><span>12h</span><span>18h</span><span>24h</span>
+            </div>
+          </div>
+        </div>
         <span class="name"></span>
         <span class="controls">
+          <button data-do="replay"></button>
           <button data-do="quality"></button>
           <button data-do="sound"></button>
           <button data-do="fullscreen">Toàn màn hình</button>

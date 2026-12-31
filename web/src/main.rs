@@ -354,6 +354,9 @@ struct LiveOptions {
     main: bool,
     #[serde(default)]
     h264: bool,
+    /// Set both to watch a recording
+    start: Option<String>,
+    end: Option<String>,
 }
 
 async fn live(
@@ -362,6 +365,15 @@ async fn live(
     Query(options): Query<LiveOptions>,
     request: Request<Body>,
 ) -> Result<Response, Error> {
+    let recording = match (&options.start, &options.end) {
+        (Some(start), Some(end)) => Some(
+            rtsp::device_time(start)
+                .zip(rtsp::device_time(end))
+                .filter(|(start, end)| start < end)
+                .ok_or_else(|| bad_request("invalid_time"))?,
+        ),
+        _ => None,
+    };
     let channels = app.db.channels()?;
     let channel = channels.iter().find(|c| c.id == id).ok_or_else(not_found)?;
     let device = app.db.device(channel.device_id)?.ok_or_else(not_found)?;
@@ -376,6 +388,7 @@ async fn live(
         port,
         main: options.main,
         transcode: options.h264,
+        recording,
     };
     Ok(stream.proxy(request).await?)
 }
@@ -552,6 +565,22 @@ mod tests {
         let (_, _, body) = call(&app, "GET", "/api/devices", &cookie, json!({})).await;
         assert!(body.contains("ABC123DEF456789"));
         assert!(!body.contains("hunter22"));
+    }
+
+    #[tokio::test]
+    async fn bad_recording_times_are_rejected() {
+        let app = app();
+        let cookie = set_up(&app).await;
+        let day = "2026-12-30T";
+        for (start, end, expected) in [
+            ("10:00:00", "11:00:00", 404), // valid, but there is no such channel
+            ("11:00:00", "10:00:00", 400),
+            ("10:00:00", "11:00:0x", 400),
+        ] {
+            let path = format!("/live/1?start={day}{start}&end={day}{end}");
+            let (status, ..) = call(&app, "GET", &path, &cookie, json!({})).await;
+            assert_eq!(status, expected, "{path}");
+        }
     }
 
     #[tokio::test]

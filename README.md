@@ -36,6 +36,7 @@ Open <http://localhost:8080>, choose a password for the page, then add a device 
 - Devices are stored in an SQLite database in the `data` volume. Their passwords are encrypted with a key that is kept in the separate `secret` volume. Without that key the passwords cannot be recovered, so back up both.
 - The page is only reachable from the same computer. To open it to a network, change `ports` in `compose.yaml` and put an HTTPS proxy in front of it, as the page itself only speaks HTTP.
 - H.265 is played as is where the browser supports it, and converted to H.264 otherwise, which takes a lot more CPU.
+- "Xem lại" on an opened channel plays its recordings, from any time on the device's own clock. The device needs a disk or memory card that is being recorded to. Where nothing was recorded is not shown, and the displayed time can be off after a gap in the recording.
 - After a rejected login, a device is not tried again until its settings are changed, as devices lock the account after a few attempts.
 - Devices that require authentication when creating the P2P channel, and Amcrest devices, are not supported yet.
 

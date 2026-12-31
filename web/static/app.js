@@ -55,6 +55,21 @@ async function submit(form, action) {
 const MediaSourceType = window.ManagedMediaSource ?? window.MediaSource;
 const playsH265 = !!MediaSourceType?.isTypeSupported('video/mp4; codecs="hvc1.1.6.L153.B0"');
 
+/**
+ * Width / height a picture should be shown with. Devices squeeze high quality to
+ * half its width, and low quality to a fixed size; `known` is then the ratio
+ * seen in high quality.
+ */
+function pictureRatio(width, height, known) {
+  const ratio = width / height;
+  // 352x288 and 704x576, or 352x240 and 704x480
+  if (isLowQuality(height)) return known || (width % 352 ? ratio : 16 / 9);
+  // upright cameras send 9:16 or 3:4, which are not half of a usual ratio
+  const half = [4 / 3, 16 / 9].some(usual => Math.abs(2 * ratio / usual - 1) < 0.03);
+  return half ? 2 * ratio : ratio;
+}
+const isLowQuality = height => height <= 576;
+
 class CameraView extends VideoRTC {
   constructor() {
     super();
@@ -69,7 +84,14 @@ class CameraView extends VideoRTC {
     super.oninit();
     this.video.controls = false;
     this.video.muted = this.muted;
-    this.video.addEventListener('playing', () => this.report('playing'));
+    this.video.style.width = this.video.style.height = ''; // see style.css
+    this.video.addEventListener('resize', () => this.onresize?.());
+    this.video.addEventListener('playing', () => {
+      // wait for the first picture, which some cameras take seconds to send
+      if (!this.video.requestVideoFrameCallback) return this.report('playing');
+      const {ws} = this;
+      this.video.requestVideoFrameCallback(() => ws === this.ws && this.report('playing'));
+    });
   }
 
   report(state) {
@@ -84,20 +106,39 @@ class CameraView extends VideoRTC {
     return modes;
   }
 
+  onconnect() {
+    // a recording continues from where it was left, so the address can change
+    if (this.isConnected && this.source && !this.ws) {
+      this.wsURL = 'ws' + location.origin.substring(4) + this.source();
+    }
+    return super.onconnect();
+  }
+
   onclose() {
+    if (this.recorded) {
+      this.stop();
+      this.report('closed');
+      return false;
+    }
     this.report('connecting');
     return super.onclose();
   }
 
-  play(url) {
-    if (url === undefined) return super.play();
-    if (this.video) {
-      clearTimeout(this.reconnectTID);
-      this.reconnectTID = 0;
-      this.ondisconnect();
-    }
+  stop() {
+    clearTimeout(this.reconnectTID);
+    this.reconnectTID = 0;
+    if (this.video) this.ondisconnect();
+  }
+
+  /** Without a source: the player starting its video element. */
+  play(source, recorded = false) {
+    if (source === undefined) return super.play();
+    this.stop();
+    this.source = source;
+    this.recorded = recorded;
+    this.lastTime = 0;
     this.report('connecting');
-    this.src = url;
+    this.onconnect();
   }
 
   /** Reconnect if the picture has been frozen since the last check. */
@@ -108,6 +149,13 @@ class CameraView extends VideoRTC {
   }
 }
 customElements.define('camera-view', CameraView);
+
+/* Times of recordings are plain wall clock times, kept as if they were UTC */
+
+const DAY = 86400000;
+const now = () => Date.now() - new Date().getTimezoneOffset() * 60000;
+const dayOf = time => Math.floor(time / DAY) * DAY;
+const text = time => new Date(time).toISOString().slice(0, 19);
 
 class Tile {
   constructor(channel) {
@@ -120,8 +168,10 @@ class Tile {
     this.h264 = false;
 
     this.element.querySelector('.open').onclick = () => focus(focused === this ? null : this);
-    this.element.querySelector('.controls').onclick = e => this[e.target.dataset.do]?.();
+    this.element.querySelector('.caption').onclick = e => this[e.target.dataset.do]?.();
     this.view.addEventListener('state', e => this.report(e.detail));
+    this.view.onresize = () => this.fit();
+    this.setUpReplay();
     this.label();
   }
 
@@ -143,11 +193,28 @@ class Tile {
   }
 
   start() {
-    if (this.usable) this.view.play(`/live/${this.id}?main=${this.main}&h264=${this.h264}`);
+    if (!this.usable) return;
+    if (this.replaying) {
+      this.played = false;
+      if (!this.paused) this.view.play(() => this.recording(), true);
+    } else {
+      this.view.play(() => `/live/${this.id}?main=${this.main}&h264=${this.h264}`);
+    }
+  }
+
+  /** Show the picture in its real proportions. */
+  fit() {
+    const {videoWidth: width, videoHeight: height, style} = this.view.video;
+    if (!width) return;
+    const key = `ratio-${this.id}`;
+    const ratio = pictureRatio(width, height, Number(localStorage.getItem(key)));
+    if (!isLowQuality(height)) localStorage.setItem(key, ratio);
+    style.setProperty('--ratio', ratio);
   }
 
   report(state) {
     if (!this.usable) return;
+    if (this.replaying && this.reportReplay(state)) return;
     if (state === 'playing') {
       this.state.textContent = '';
     } else if (state === 'connecting') {
@@ -167,7 +234,12 @@ class Tile {
       button.textContent = text;
       button.setAttribute('aria-pressed', pressed);
     };
+    set('replay', 'Xem lại', !!this.replaying);
     set('quality', 'Nét cao', this.main);
+    this.element.querySelector('[data-do=quality]').hidden = !!this.replaying;
+    this.element.querySelector('[data-do=pause]').textContent = this.paused ? 'Phát tiếp' : 'Tạm dừng';
+    this.element.querySelector('.replay').hidden = !this.replaying;
+    this.element.classList.toggle('replaying', !!this.replaying);
     set('sound', 'Âm thanh', !this.view.muted);
   }
 
@@ -175,7 +247,125 @@ class Tile {
     if (this.main === main) return;
     this.main = main;
     this.label();
+    if (!this.replaying) this.start();
+  }
+
+  /* Recordings. `position` is the time being shown, `base` where the current
+     connection started. */
+
+  setUpReplay() {
+    const field = name => this.element.querySelector(`.replay [name=${name}]`);
+    this.date = field('date');
+    this.time = field('time');
+    this.slider = field('position');
+
+    const chosen = () => {
+      const time = Date.parse(`${this.date.value}T${this.time.value || '00:00:00'}Z`);
+      if (!Number.isNaN(time)) this.seek(time);
+    };
+    this.date.onchange = chosen;
+    // only once it is complete: typing changes it digit by digit
+    this.time.onchange = () => { this.timeChanged = true; };
+    this.time.onblur = () => {
+      if (this.timeChanged) chosen();
+      this.timeChanged = false;
+    };
+    this.time.onkeydown = e => e.key === 'Enter' && this.time.blur();
+
+    this.slider.oninput = () => {
+      this.dragging = true;
+      this.show(dayOf(this.position) + this.slider.value * 1000);
+    };
+    this.slider.onchange = () => {
+      this.dragging = false;
+      this.seek(dayOf(this.position) + this.slider.value * 1000);
+    };
+  }
+
+  recording() {
+    this.base = this.position;
+    this.end = Math.min(dayOf(this.base) + DAY - 1000, Math.max(now(), this.base + 1000));
+    return `/live/${this.id}?h264=${this.h264}&start=${text(this.base)}&end=${text(this.end)}`;
+  }
+
+  replay() {
+    this.replaying = !this.replaying;
+    this.paused = false;
+    this.label();
+    if (this.replaying) {
+      this.view.video.ontimeupdate ??= () => this.advance();
+      this.seek(now() - 5 * 60000);
+    } else {
+      this.start();
+    }
+  }
+
+  advance() {
+    const {currentTime} = this.view.video;
+    if (!this.replaying || !this.view.ws || !currentTime) return;
+    this.position = this.base + currentTime * 1000;
+    if (!this.dragging) this.show(this.position);
+    // not every device stops where it was told to
+    if (this.position >= this.end) {
+      this.view.stop();
+      this.report('closed');
+    }
+  }
+
+  seek(time) {
+    this.view.stop();
+    this.position = Math.min(time, now() - 10000);
+    this.show(this.position);
     this.start();
+    if (this.paused) this.state.textContent = 'Đang tạm dừng';
+  }
+
+  show(time) {
+    const focusedField = document.activeElement;
+    const value = text(time);
+    this.date.max = text(now()).slice(0, 10);
+    if (focusedField !== this.date) this.date.value = value.slice(0, 10);
+    if (focusedField !== this.time) this.time.value = value.slice(11);
+    this.slider.value = (time - dayOf(time)) / 1000;
+    this.slider.setAttribute('aria-valuetext', value.slice(11));
+  }
+
+  back() { this.seek(this.position - 30000); }
+  forward() { this.seek(this.position + 30000); }
+
+  pause() {
+    this.paused = !this.paused;
+    this.label();
+    this.seek(this.position);
+  }
+
+  /** Returns true if there is nothing left to report. */
+  reportReplay(state) {
+    if (state === 'playing') {
+      this.played = true;
+      return false;
+    }
+    if (state === 'connecting') {
+      this.state.textContent = 'Đang mở đoạn ghi…';
+      return true;
+    }
+    if (state !== 'closed') {
+      if (state.includes('codecs') && !this.h264) return false;
+      console.warn(`${this.name}: ${state}`); // the message below only guesses the reason
+      this.view.stop();
+    } else if (this.played) {
+      const nextDay = dayOf(this.position) + DAY;
+      if (this.position >= nextDay - 5000) {
+        this.seek(nextDay);
+      } else if (this.position < now() - 15000) {
+        this.start(); // interrupted, carry on
+      } else {
+        this.state.textContent = 'Đã xem hết phần đã ghi. Bấm "Xem lại" để về hình trực tiếp.';
+      }
+      return true;
+    }
+    this.state.textContent = 'Không mở được bản ghi ở thời điểm này. Hãy chọn giờ khác.';
+    return true;
   }
 
   sound(on = this.view.muted) {
@@ -205,6 +395,7 @@ function focus(tile) {
   if (focused && focused !== tile) {
     focused.element.classList.remove('focused');
     focused.sound(false);
+    if (focused.replaying) focused.replay();
     focused.quality(false);
   }
   focused = tile;
@@ -219,13 +410,12 @@ function layout() {
   const columns = Math.max(1, Math.ceil(Math.sqrt(count)));
   wall.style.setProperty('--cols', columns);
   wall.style.setProperty('--rows', Math.min(columns, Math.ceil(count / columns)) || 1);
-  wall.style.setProperty('--others', Math.max(1, count - 1));
   wall.classList.toggle('has-focus', !!focused);
   wall.classList.toggle('alone', count === 1);
 }
 
 document.addEventListener('keydown', e => {
-  if (!focused || document.querySelector('dialog[open]') || document.fullscreenElement) return;
+  if (e.target.matches('input') || !focused || document.querySelector('dialog[open]') || document.fullscreenElement) return;
   const list = [...tiles.values()];
   const step = {ArrowLeft: -1, ArrowRight: 1}[e.key];
   if (e.key === 'Escape') focus(null);

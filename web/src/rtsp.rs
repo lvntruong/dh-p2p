@@ -207,6 +207,23 @@ pub fn path(channel: u16, subtype: u8) -> String {
     format!("cam/realmonitor?channel={channel}&subtype={subtype}")
 }
 
+/// The recording between two times on the device's own clock
+pub fn playback_path(channel: u16, start: &str, end: &str) -> String {
+    format!("cam/playback?channel={channel}&starttime={start}&endtime={end}")
+}
+
+/// Turn "2026-12-30T20:00:00" into the "2026_12_30_20_00_00" devices expect.
+pub fn device_time(time: &str) -> Option<String> {
+    let valid = time.len() == 19
+        && time.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b'T',
+            13 | 16 => b == b':',
+            _ => b.is_ascii_digit(),
+        });
+    valid.then(|| time.replace(['-', 'T', ':'], "_"))
+}
+
 /// Check whether a channel has video, preferably on its light sub stream.
 pub async fn probe(port: u16, username: &str, password: &str, channel: u16) -> io::Result<Probe> {
     for subtype in [1, 0] {
@@ -294,6 +311,15 @@ pub mod tests {
                     .write_all(b"$\x01\x00\x02xx$\x00\x00\x01x")
                     .await;
             }
+        }
+    }
+
+    #[test]
+    fn times_are_converted_for_the_device() {
+        let time = device_time("2026-12-30T20:05:09").unwrap();
+        assert_eq!(time, "2026_12_30_20_05_09");
+        for bad in ["", "2026-12-30", "2026-12-30T20:05:0&", "2026-12-30 20:05:09"] {
+            assert_eq!(device_time(bad), None, "{bad}");
         }
     }
 
